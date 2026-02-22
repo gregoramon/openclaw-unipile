@@ -13,7 +13,7 @@ import {
 import { z } from "zod";
 import { listAccountIds, resolveAccount } from "./accounts.js";
 import { createUnipileClient } from "./client.js";
-import { CHANNEL_ID } from "./constants.js";
+import { CHANNEL_ID, looksLikePhone, toWhatsAppId } from "./constants.js";
 import { getUnipileRuntime } from "./runtime.js";
 import { startTunnel } from "./tunnel.js";
 import { startUnipilePoller } from "./poller.js";
@@ -174,6 +174,17 @@ export function createUnipileWhatsAppPlugin() {
           apiKey: account.apiKey,
         });
 
+        // If target looks like a phone number, start a new chat
+        if (looksLikePhone(to)) {
+          const result = await client.startChat({
+            accountId: account.unipileAccountId,
+            attendeeId: toWhatsAppId(to),
+            text,
+            typingDuration: account.typingDurationMs,
+          });
+          return { channel: CHANNEL_ID, messageId: result.message_id, chatId: result.chat_id };
+        }
+
         const result = await client.sendUnipileMessage({
           chatId: to,
           text,
@@ -197,6 +208,18 @@ export function createUnipileWhatsAppPlugin() {
           apiKey: account.apiKey,
         });
 
+        // If target is a phone, start a chat with the media as text fallback
+        // (Unipile startChat doesn't support attachments, so send text first then media)
+        let chatId = to;
+        if (looksLikePhone(to)) {
+          const chat = await client.startChat({
+            accountId: account.unipileAccountId,
+            attendeeId: toWhatsAppId(to),
+            text: "",
+          });
+          chatId = chat.chat_id;
+        }
+
         // Fetch the media to determine type
         const mediaRes = await fetch(mediaUrl);
         if (!mediaRes.ok) {
@@ -215,19 +238,19 @@ export function createUnipileWhatsAppPlugin() {
         if (isVoice) {
           const ext = mediaUrl.split(".").pop() ?? "m4a";
           result = await client.sendUnipileVoiceMessage({
-            chatId: to,
+            chatId,
             buffer,
             filename: `voice.${ext}`,
           });
         } else {
           const ext = contentType.split("/").pop()?.split(";")[0] ?? "bin";
           result = await client.sendUnipileMedia({
-            chatId: to,
+            chatId,
             attachments: [{ buffer, filename: `media.${ext}`, contentType }],
           });
         }
 
-        return { channel: CHANNEL_ID, messageId: result.message_id, chatId: to };
+        return { channel: CHANNEL_ID, messageId: result.message_id, chatId };
       },
     },
 

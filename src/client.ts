@@ -55,6 +55,12 @@ export interface UnipileClient {
     events?: string[];
     headers?: Record<string, string>;
   }): Promise<UnipileApiWebhook>;
+  startChat(params: {
+    accountId: string;
+    attendeeId: string;
+    text: string;
+    typingDuration?: number;
+  }): Promise<{ chat_id: string; message_id: string }>;
   listUnipileWebhooks(): Promise<UnipileApiWebhook[]>;
   deleteUnipileWebhook(webhookId: string): Promise<void>;
 }
@@ -206,6 +212,29 @@ export function createUnipileClient(config: UnipileClientConfig): UnipileClient 
       if (cursor) qs.set("cursor", cursor);
       const path = `/api/v1/chats${qs.size ? `?${qs}` : ""}`;
       return request<{ items: UnipileApiChat[]; cursor?: string }>(path);
+    },
+
+    async startChat(params): Promise<{ chat_id: string; message_id: string }> {
+      const { accountId, attendeeId, text, typingDuration } = params;
+      const formData = new FormData();
+      formData.set("account_id", accountId);
+      formData.append("attendees_ids", attendeeId);
+      formData.set("text", text);
+      if (typingDuration) {
+        formData.set("typing_duration", String(typingDuration));
+      }
+
+      const url = buildUrl(baseUrl, "/api/v1/chats");
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "X-API-KEY": apiKey },
+        body: formData,
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(`Unipile start chat error ${res.status}: ${body}`);
+      }
+      return res.json() as Promise<{ chat_id: string; message_id: string }>;
     },
 
     async createUnipileWebhook(params): Promise<UnipileApiWebhook> {

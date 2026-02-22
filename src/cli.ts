@@ -6,6 +6,7 @@
 import type { Command } from "commander";
 import { createUnipileClient, type UnipileClient } from "./client.js";
 import { resolveAccount } from "./accounts.js";
+import { looksLikePhone, toWhatsAppId } from "./constants.js";
 import { startTunnel } from "./tunnel.js";
 
 type Logger = {
@@ -201,28 +202,45 @@ export function registerUnipiletCli(params: {
   messagesCmd
     .command("send")
     .description("Send a text message")
-    .requiredOption("--chat-id <id>", "Chat ID to send to")
+    .option("--chat-id <id>", "Chat ID to send to (existing conversation)")
+    .option("--to <phone>", "Phone number to send to (creates new chat if needed)")
     .requiredOption("--text <text>", "Message text")
     .option("--account-id <id>", "OpenClaw account ID")
     .option("--typing-ms <ms>", "Typing indicator duration in ms")
     .action(
       async (options: {
-        chatId: string;
+        chatId?: string;
+        to?: string;
         text: string;
         accountId?: string;
         typingMs?: string;
       }) => {
+        if (!options.chatId && !options.to) {
+          throw new Error("Provide either --chat-id or --to <phone>");
+        }
+
         const account = resolveAccount(config, options.accountId);
         const { client } = buildClient(config, options.accountId);
         const typingDuration = options.typingMs
           ? parseInt(options.typingMs, 10)
           : account.typingDurationMs;
 
-        const result = await client.sendUnipileMessage({
-          chatId: options.chatId,
-          text: options.text,
-          typingDuration,
-        });
+        let result;
+        if (options.to && looksLikePhone(options.to)) {
+          result = await client.startChat({
+            accountId: account.unipileAccountId,
+            attendeeId: toWhatsAppId(options.to),
+            text: options.text,
+            typingDuration,
+          });
+        } else {
+          const chatId = options.chatId ?? options.to!;
+          result = await client.sendUnipileMessage({
+            chatId,
+            text: options.text,
+            typingDuration,
+          });
+        }
 
         console.log(JSON.stringify(result, null, 2));
       },
