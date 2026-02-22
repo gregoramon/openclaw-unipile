@@ -1,0 +1,9 @@
+{
+  "id": "unipile-whatsapp",
+  "channels": ["unipile-whatsapp"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

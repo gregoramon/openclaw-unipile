@@ -1,0 +1,37 @@
+{
+  "name": "@gregoramon/openclaw-unipile",
+  "version": "0.1.0",
+  "description": "Unipile WhatsApp channel plugin and CLI for OpenClaw",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gregoramon/openclaw-unipile"
+  },
+  "keywords": [
+    "openclaw",
+    "unipile",
+    "whatsapp",
+    "plugin"
+  ],
+  "devDependencies": {
+    "openclaw": "*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "channel": {
+      "id": "unipile-whatsapp",
+      "label": "WhatsApp (Unipile)",
+      "selectionLabel": "WhatsApp via Unipile",
+      "docsPath": "unipile-whatsapp",
+      "blurb": "WhatsApp channel powered by Unipile's managed messaging API.",
+      "order": 52
+    },
+    "install": {
+      "npmSpec": "@gregoramon/openclaw-unipile",
+      "defaultChoice": "npm"
+    }
+  }
+}
