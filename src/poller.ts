@@ -36,7 +36,7 @@ export interface PollerParams {
 export function startUnipilePoller(params: PollerParams): { stop: () => void } {
   const { client, account, deliver, intervalMs, signal, log } = params;
 
-  // Track last seen message ID per chat (used as API cursor)
+  // Track last seen timestamp per chat (ISO 8601, used as API `after` cursor)
   const highWaterMarks = new Map<string, string>();
   // Track processed message IDs for client-side dedup
   const processedIds = new Set<string>();
@@ -51,22 +51,32 @@ export function startUnipilePoller(params: PollerParams): { stop: () => void } {
     signal.addEventListener("abort", () => controller.abort(), { once: true });
   }
 
+  // Only fetch the most recent chats (sorted by last_message_at desc by default).
+  // On init we grab a single page to set high-water marks quickly.
+  // On subsequent polls we re-fetch the top page so newly active chats appear.
+  const DISCOVERY_LIMIT = 25;
+
   async function discoverChats(): Promise<void> {
     try {
-      let cursor: string | undefined;
-      do {
-        const result = await client.listUnipileChats({
-          accountId: account.unipileAccountId,
-          limit: 50,
-          cursor,
-        });
-        for (const chat of result.items) {
-          knownChatIds.add(chat.id);
-        }
-        cursor = result.cursor;
-      } while (cursor);
+      const result = await client.listUnipileChats({
+        accountId: account.unipileAccountId,
+        limit: DISCOVERY_LIMIT,
+      });
+      for (const chat of result.items) {
+        knownChatIds.add(chat.id);
+      }
     } catch (err) {
       log?.error("Failed to discover chats", err);
+    }
+  }
+
+  function extractPushName(original?: string): string {
+    if (!original) return "";
+    try {
+      const parsed = JSON.parse(original);
+      return parsed.pushName ?? "";
+    } catch {
+      return "";
     }
   }
 
@@ -74,9 +84,11 @@ export function startUnipilePoller(params: PollerParams): { stop: () => void } {
     const text = msg.text ?? msg.body ?? "";
     if (!text) return;
 
-    const senderPhone = msg.sender?.provider_id ?? "";
-    const senderName = msg.sender?.display_name ?? msg.sender?.name ?? senderPhone;
-    const chatType = msg.is_group ? "group" : "direct";
+    // Sender phone from chat_provider_id (e.g. "918830643763@s.whatsapp.net")
+    const rawPhone = msg.chat_provider_id ?? msg.sender_id ?? "";
+    const senderPhone = rawPhone.replace(/@.*$/, "");
+    const senderName = extractPushName(msg.original) || senderPhone;
+    const chatType = "direct";
     const sessionKey = `unipile-whatsapp:${senderPhone}`;
 
     try {
@@ -110,7 +122,7 @@ export function startUnipilePoller(params: PollerParams): { stop: () => void } {
 
         if (messages.length === 0) continue;
 
-        // Filter out our own messages and sort by timestamp
+        // Filter out our own messages (is_sender=1) and sort by timestamp
         const inbound = messages
           .filter((m) => !m.is_sender)
           .sort((a, b) => {
@@ -119,10 +131,13 @@ export function startUnipilePoller(params: PollerParams): { stop: () => void } {
             return ta.localeCompare(tb);
           });
 
-        // Update high-water mark
-        const lastMsg = messages[messages.length - 1];
-        if (lastMsg) {
-          highWaterMarks.set(chatId, lastMsg.id);
+        // Update high-water mark to the latest timestamp
+        const latestTimestamp = messages.reduce((max, m) => {
+          const ts = m.timestamp ?? "";
+          return ts > max ? ts : max;
+        }, highWaterMarks.get(chatId) ?? "");
+        if (latestTimestamp) {
+          highWaterMarks.set(chatId, latestTimestamp);
         }
 
         // During init, mark all as seen without delivering

@@ -15,10 +15,9 @@ import { listAccountIds, resolveAccount } from "./accounts.js";
 import { createUnipileClient } from "./client.js";
 import { CHANNEL_ID, looksLikePhone, toWhatsAppId } from "./constants.js";
 import { getUnipileRuntime } from "./runtime.js";
-import { startTunnel } from "./tunnel.js";
 import { startUnipilePoller } from "./poller.js";
-import type { ResolvedUnipileAccount, TunnelResult } from "./types.js";
-import { createWebhookHandler } from "./webhook-handler.js";
+import type { ResolvedUnipileAccount } from "./types.js";
+import { createWebhookHandler, createPayloadHandler } from "./webhook-handler.js";
 
 const UnipileConfigSchema = buildChannelConfigSchema(z.object({}).passthrough());
 
@@ -346,29 +345,36 @@ export function createUnipileWhatsAppPlugin() {
           });
 
           cleanupFns.push(() => poller.stop());
+        } else if (account.mode === "relay") {
+          // Relay mode — subscribe to Supabase Realtime broadcast
+          log?.info?.(
+            `Starting Unipile WhatsApp in relay mode (account: ${accountId})`,
+          );
+
+          const { startRelay } = await import("./relay.js");
+          const payloadHandler = createPayloadHandler({
+            account,
+            deliver: deliverMessage,
+            log,
+          });
+
+          const relay = await startRelay({
+            config: account.relay,
+            channelName: "unipile-events",
+            onMessage: (payload) => {
+              payloadHandler(payload).catch((err) => {
+                log?.error?.("Relay message processing error", err);
+              });
+            },
+            log,
+          });
+
+          cleanupFns.push(() => relay.stop());
         } else {
-          // Webhook mode
+          // Webhook mode — direct HTTP, requires public URL
           log?.info?.(
             `Starting Unipile WhatsApp in webhook mode (account: ${accountId}, path: ${account.webhookPath})`,
           );
-
-          // Start tunnel if configured
-          let tunnelResult: TunnelResult | null = null;
-          if (account.tunnel.provider !== "none") {
-            const gatewayPort = (cfg as any)?.gateway?.port ?? 3000;
-            tunnelResult = await startTunnel(
-              {
-                ...account.tunnel,
-                port: gatewayPort,
-                path: account.webhookPath,
-              },
-              log,
-            );
-            if (tunnelResult) {
-              cleanupFns.push(() => tunnelResult!.stop());
-              log?.info?.(`Tunnel active: ${tunnelResult.publicUrl}`);
-            }
-          }
 
           const handler = createWebhookHandler({
             account,

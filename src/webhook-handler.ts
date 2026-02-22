@@ -64,6 +64,107 @@ export interface WebhookHandlerDeps {
 }
 
 /**
+ * Shared message delivery logic used by both HTTP handler and relay mode.
+ * Validates payload, checks policies, sanitizes, and delivers.
+ */
+async function deliverPayload(
+  payload: UnipileWebhookPayload,
+  deps: WebhookHandlerDeps,
+  rateLimiter: RateLimiter,
+): Promise<void> {
+  const { account, deliver, log } = deps;
+  const data = payload.data;
+
+  const senderPhone = data.sender.provider_id;
+  const senderName = data.sender.display_name ?? data.sender.name ?? senderPhone;
+
+  const messageText = data.text ?? data.message ?? "";
+  let cleanText = sanitizeInput(messageText);
+
+  if (!cleanText) return;
+
+  if (data.location) {
+    const loc = data.location;
+    const locText = loc.name
+      ? `\n[Location: ${loc.name} (${loc.latitude}, ${loc.longitude})]`
+      : `\n[Location: ${loc.latitude}, ${loc.longitude}]`;
+    cleanText += locText;
+  }
+
+  const preview = cleanText.length > 100 ? `${cleanText.slice(0, 100)}...` : cleanText;
+  log?.info(`Message from ${senderName} (${senderPhone}): ${preview}`);
+
+  try {
+    const chatType = data.is_group ? "group" : "direct";
+    const sessionKey = `unipile-whatsapp:${senderPhone}`;
+
+    const deliverPromise = deliver({
+      body: cleanText,
+      from: senderPhone,
+      senderName,
+      provider: "unipile-whatsapp",
+      chatType,
+      sessionKey,
+      accountId: account.accountId,
+      chatId: data.chat_id,
+      messageId: data.message_id,
+    });
+
+    const timeoutPromise = new Promise<null>((_, reject) =>
+      setTimeout(() => reject(new Error("Agent response timeout (120s)")), 120_000),
+    );
+
+    await Promise.race([deliverPromise, timeoutPromise]);
+  } catch (err) {
+    const errMsg = err instanceof Error ? `${err.message}\n${err.stack}` : String(err);
+    log?.error(`Failed to process message from ${senderName}: ${errMsg}`);
+  }
+}
+
+/**
+ * Create a payload handler for relay mode (no HTTP req/res needed).
+ * Accepts raw JSON payloads from Supabase Realtime broadcast.
+ */
+export function createPayloadHandler(deps: WebhookHandlerDeps) {
+  const { account, log } = deps;
+  const rateLimiter = getRateLimiter(account);
+
+  return async (payload: UnipileWebhookPayload) => {
+    if (payload.event !== "message_received") {
+      log?.info?.(`Relay skipped event: ${payload.event}`);
+      return;
+    }
+
+    const data = payload.data;
+    if (!data || !data.sender?.provider_id) {
+      log?.warn?.("Relay received payload with missing message data");
+      return;
+    }
+
+    if (data.is_sender) return;
+
+    const senderPhone = data.sender.provider_id;
+
+    if (account.dmPolicy === "disabled") return;
+
+    if (
+      account.dmPolicy === "allowlist" &&
+      !checkPhoneAllowed(senderPhone, account.allowedPhones)
+    ) {
+      log?.warn(`Relay: unauthorized phone: ${senderPhone}`);
+      return;
+    }
+
+    if (!rateLimiter.check(senderPhone)) {
+      log?.warn(`Relay: rate limit exceeded for: ${senderPhone}`);
+      return;
+    }
+
+    await deliverPayload(payload, deps, rateLimiter);
+  };
+}
+
+/**
  * Create an HTTP request handler for Unipile webhook events.
  *
  * Flow:
@@ -133,7 +234,6 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
     }
 
     const senderPhone = data.sender.provider_id;
-    const senderName = data.sender.display_name ?? data.sender.name ?? senderPhone;
 
     // DM policy
     if (account.dmPolicy === "disabled") {
@@ -157,54 +257,10 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       return;
     }
 
-    const messageText = data.text ?? data.message ?? "";
-    let cleanText = sanitizeInput(messageText);
-
-    if (!cleanText) {
-      respond(res, 200, { ok: true });
-      return;
-    }
-
-    // Append location info if present
-    if (data.location) {
-      const loc = data.location;
-      const locText = loc.name
-        ? `\n[Location: ${loc.name} (${loc.latitude}, ${loc.longitude})]`
-        : `\n[Location: ${loc.latitude}, ${loc.longitude}]`;
-      cleanText += locText;
-    }
-
-    const preview = cleanText.length > 100 ? `${cleanText.slice(0, 100)}...` : cleanText;
-    log?.info(`Message from ${senderName} (${senderPhone}): ${preview}`);
-
     // Respond 200 immediately
     respond(res, 200, { ok: true });
 
     // Deliver to agent asynchronously
-    try {
-      const chatType = data.is_group ? "group" : "direct";
-      const sessionKey = `unipile-whatsapp:${senderPhone}`;
-
-      const deliverPromise = deliver({
-        body: cleanText,
-        from: senderPhone,
-        senderName,
-        provider: "unipile-whatsapp",
-        chatType,
-        sessionKey,
-        accountId: account.accountId,
-        chatId: data.chat_id,
-        messageId: data.message_id,
-      });
-
-      const timeoutPromise = new Promise<null>((_, reject) =>
-        setTimeout(() => reject(new Error("Agent response timeout (120s)")), 120_000),
-      );
-
-      await Promise.race([deliverPromise, timeoutPromise]);
-    } catch (err) {
-      const errMsg = err instanceof Error ? `${err.message}\n${err.stack}` : String(err);
-      log?.error(`Failed to process message from ${senderName}: ${errMsg}`);
-    }
+    await deliverPayload(payload, deps, rateLimiter);
   };
 }

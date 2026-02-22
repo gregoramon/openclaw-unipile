@@ -15,6 +15,8 @@ import {
   ENV_BASE_URL,
   ENV_ACCOUNT_ID,
   ENV_WEBHOOK_SECRET,
+  ENV_SUPABASE_URL,
+  ENV_SUPABASE_ANON_KEY,
 } from "./constants.js";
 
 function getChannelConfig(cfg: any): UnipileWhatsAppChannelConfig | undefined {
@@ -77,7 +79,11 @@ export function resolveAccount(cfg: any, accountId?: string | null): ResolvedUni
     mode: channelCfg.mode ?? "webhook",
     pollingIntervalMs: channelCfg.pollingIntervalMs ?? DEFAULT_POLLING_INTERVAL_MS,
     webhookPublicUrl: channelCfg.webhookPublicUrl ?? "",
-    tunnel: channelCfg.tunnel ?? { provider: "none" },
+    relay: {
+      provider: channelCfg.relay?.provider ?? "none",
+      supabaseUrl: channelCfg.relay?.supabaseUrl ?? process.env[ENV_SUPABASE_URL] ?? "",
+      supabaseAnonKey: channelCfg.relay?.supabaseAnonKey ?? process.env[ENV_SUPABASE_ANON_KEY] ?? "",
+    },
     unipileAccountId: accountOverride.unipileAccountId ?? envAccountId,
     webhookPath: accountOverride.webhookPath ?? DEFAULT_WEBHOOK_PATH,
     webhookSecret: accountOverride.webhookSecret ?? envWebhookSecret,
