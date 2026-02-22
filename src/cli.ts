@@ -7,7 +7,6 @@ import type { Command } from "commander";
 import { createUnipileClient, type UnipileClient } from "./client.js";
 import { resolveAccount } from "./accounts.js";
 import { looksLikePhone, toWhatsAppId } from "./constants.js";
-import { startTunnel } from "./tunnel.js";
 
 type Logger = {
   info: (message: string) => void;
@@ -129,39 +128,21 @@ export function registerUnipiletCli(params: {
     .description("Register a webhook with Unipile")
     .option("--account-id <id>", "OpenClaw account ID")
     .option("--url <publicUrl>", "Override public URL")
-    .option("--tunnel <provider>", "Start tunnel (ngrok, tailscale-serve, tailscale-funnel)")
     .option("--events <events>", "Comma-separated events to subscribe to", "message_received")
     .action(
       async (options: {
         accountId?: string;
         url?: string;
-        tunnel?: string;
         events?: string;
       }) => {
         const account = resolveAccount(config, options.accountId);
         const { client } = buildClient(config, options.accountId);
 
-        let publicUrl = options.url ?? account.webhookPublicUrl;
-
-        // Start tunnel if requested
-        if (options.tunnel) {
-          const gatewayPort = (config as any)?.gateway?.port ?? 3000;
-          const provider = options.tunnel as "ngrok" | "tailscale-serve" | "tailscale-funnel";
-          const tunnel = await startTunnel(
-            { provider, port: gatewayPort, path: account.webhookPath },
-            logger,
-          );
-          if (!tunnel) {
-            throw new Error(`Failed to start ${provider} tunnel`);
-          }
-          publicUrl = tunnel.publicUrl;
-          logger.info(`Tunnel started: ${publicUrl}`);
-          logger.info("Note: tunnel will stop when this command exits");
-        }
+        const publicUrl = options.url ?? account.webhookPublicUrl;
 
         if (!publicUrl) {
           throw new Error(
-            "No public URL available. Provide --url, set webhookPublicUrl in config, or use --tunnel.",
+            "No public URL available. Provide --url or set webhookPublicUrl in config.",
           );
         }
 
@@ -245,4 +226,193 @@ export function registerUnipiletCli(params: {
         console.log(JSON.stringify(result, null, 2));
       },
     );
+
+  // --- relay ---
+  const relayCmd = root.command("relay").description("Manage Supabase Realtime relay");
+
+  relayCmd
+    .command("setup")
+    .description("Deploy Supabase Edge Function and register webhook for relay mode")
+    .option("--account-id <id>", "OpenClaw account ID")
+    .action(async (options: { accountId?: string }) => {
+      const { client } = buildClient(config, options.accountId);
+      const { execFileSync } = await import("node:child_process");
+      const { randomBytes } = await import("node:crypto");
+      const { existsSync, mkdirSync, copyFileSync } = await import("node:fs");
+      const { join, dirname } = await import("node:path");
+      const { fileURLToPath } = await import("node:url");
+
+      // Check for supabase CLI
+      try {
+        execFileSync("which", ["supabase"], { stdio: "ignore" });
+      } catch {
+        logger.warn("Supabase CLI not found. Install with: brew install supabase/tap/supabase");
+        logger.info("");
+        logger.info("Manual setup instructions:");
+        logger.info("1. Create a Supabase Edge Function named 'unipile-webhook'");
+        logger.info("2. Copy the function code from this package's supabase/functions/unipile-webhook/index.ts");
+        logger.info("3. Deploy it and set the WEBHOOK_SECRET environment variable");
+        logger.info("4. Register the webhook URL with Unipile using: openclaw unipile webhooks register --url <function-url>");
+        return;
+      }
+
+      // Check if Supabase project is linked
+      let projectUrl = "";
+      try {
+        const statusOutput = execFileSync("supabase", ["status", "--output", "json"], { encoding: "utf-8" });
+        const status = JSON.parse(statusOutput);
+        projectUrl = status.api?.url || status.API?.URL || "";
+      } catch {
+        logger.error("Supabase project not linked. Run 'supabase link' first.");
+        process.exitCode = 1;
+        return;
+      }
+
+      // Generate webhook secret
+      const webhookSecret = randomBytes(32).toString("hex");
+
+      // Copy Edge Function to project's supabase/functions/
+      const pkgDir = dirname(fileURLToPath(import.meta.url));
+      const srcFnDir = join(pkgDir, "..", "supabase", "functions", "unipile-webhook");
+      const destFnDir = join(process.cwd(), "supabase", "functions", "unipile-webhook");
+
+      if (!existsSync(join(process.cwd(), "supabase", "functions"))) {
+        mkdirSync(join(process.cwd(), "supabase", "functions"), { recursive: true });
+      }
+      if (!existsSync(destFnDir)) {
+        mkdirSync(destFnDir, { recursive: true });
+      }
+
+      if (existsSync(join(srcFnDir, "index.ts"))) {
+        copyFileSync(join(srcFnDir, "index.ts"), join(destFnDir, "index.ts"));
+        logger.info("Copied Edge Function to supabase/functions/unipile-webhook/");
+      } else {
+        logger.warn("Edge Function source not found in package. Create it manually.");
+      }
+
+      // Deploy
+      try {
+        logger.info("Deploying Edge Function...");
+        execFileSync("supabase", ["functions", "deploy", "unipile-webhook", "--no-verify-jwt"], {
+          stdio: "inherit",
+        });
+      } catch {
+        logger.error("Failed to deploy Edge Function.");
+        process.exitCode = 1;
+        return;
+      }
+
+      // Set secret
+      try {
+        execFileSync("supabase", ["secrets", "set", `WEBHOOK_SECRET=${webhookSecret}`], {
+          stdio: "inherit",
+        });
+      } catch {
+        logger.error("Failed to set webhook secret.");
+        process.exitCode = 1;
+        return;
+      }
+
+      // Register webhook with Unipile
+      const functionUrl = projectUrl
+        ? `${projectUrl}/functions/v1/unipile-webhook`
+        : "<your-project-url>/functions/v1/unipile-webhook";
+
+      try {
+        const webhook = await client.createUnipileWebhook({
+          url: functionUrl,
+          events: ["message_received"],
+          headers: { "x-webhook-secret": webhookSecret },
+        });
+        logger.info(`Webhook registered: ${JSON.stringify(webhook)}`);
+      } catch (err) {
+        logger.error(`Failed to register webhook: ${err instanceof Error ? err.message : err}`);
+        process.exitCode = 1;
+        return;
+      }
+
+      logger.info("");
+      logger.info("Relay setup complete! Add this to your openclaw.json:");
+      logger.info("");
+      console.log(
+        JSON.stringify(
+          {
+            channels: {
+              "unipile-whatsapp": {
+                mode: "relay",
+                relay: {
+                  provider: "supabase",
+                  supabaseUrl: projectUrl || "<your-supabase-url>",
+                  supabaseAnonKey: "<your-anon-key>",
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+    });
+
+  relayCmd
+    .command("status")
+    .description("Check relay connection status")
+    .option("--account-id <id>", "OpenClaw account ID")
+    .action(async (options: { accountId?: string }) => {
+      const account = resolveAccount(config, options.accountId);
+
+      if (account.mode !== "relay") {
+        console.log(
+          JSON.stringify({ relay: false, mode: account.mode, message: "Account is not in relay mode" }, null, 2),
+        );
+        return;
+      }
+
+      if (!account.relay.supabaseUrl || !account.relay.supabaseAnonKey) {
+        console.log(
+          JSON.stringify({ relay: false, error: "Missing supabaseUrl or supabaseAnonKey" }, null, 2),
+        );
+        process.exitCode = 1;
+        return;
+      }
+
+      // Quick connectivity check
+      try {
+        const { startRelay } = await import("./relay.js");
+        const relay = await startRelay({
+          config: account.relay,
+          channelName: "unipile-events",
+          onMessage: () => {},
+          log: logger,
+        });
+
+        await new Promise((r) => setTimeout(r, 2000));
+        relay.stop();
+
+        console.log(
+          JSON.stringify(
+            {
+              relay: true,
+              supabaseUrl: account.relay.supabaseUrl,
+              channelName: "unipile-events",
+              status: "connected",
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (err) {
+        console.log(
+          JSON.stringify(
+            {
+              relay: false,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            null,
+            2,
+          ),
+        );
+        process.exitCode = 1;
+      }
+    });
 }

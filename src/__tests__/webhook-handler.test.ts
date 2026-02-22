@@ -12,7 +12,7 @@ function mockAccount(overrides?: Partial<ResolvedUnipileAccount>): ResolvedUnipi
     mode: "webhook",
     pollingIntervalMs: 5000,
     webhookPublicUrl: "",
-    tunnel: { provider: "none" },
+    relay: { provider: "none" },
     unipileAccountId: "ua-123",
     webhookPath: "/webhook/unipile-whatsapp",
     webhookSecret: "test-secret",

@@ -15,6 +15,9 @@ export const ENV_BASE_URL = "UNIPILE_BASE_URL";
 export const ENV_ACCOUNT_ID = "UNIPILE_ACCOUNT_ID";
 export const ENV_WEBHOOK_SECRET = "UNIPILE_WEBHOOK_SECRET";
 
+export const ENV_SUPABASE_URL = "SUPABASE_URL";
+export const ENV_SUPABASE_ANON_KEY = "SUPABASE_ANON_KEY";
+
 export const WHATSAPP_ID_SUFFIX = "@s.whatsapp.net";
 
 /**

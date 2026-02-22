@@ -2,11 +2,11 @@
  * Type definitions for the Unipile WhatsApp channel plugin.
  */
 
-/** Tunnel configuration for exposing the webhook server. */
-export interface TunnelConfig {
-  provider: "ngrok" | "tailscale-serve" | "tailscale-funnel" | "none";
-  ngrokAuthToken?: string;
-  ngrokDomain?: string;
+/** Relay configuration for receiving webhooks via Supabase Realtime. */
+export interface RelayConfig {
+  provider: "supabase" | "none";
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
 }
 
 /** Raw channel config from openclaw.json channels.unipile-whatsapp */
@@ -14,10 +14,10 @@ export interface UnipileWhatsAppChannelConfig {
   enabled?: boolean;
   apiKey?: string;
   baseUrl?: string;
-  mode?: "webhook" | "polling";
+  mode?: "webhook" | "polling" | "relay";
   pollingIntervalMs?: number;
   webhookPublicUrl?: string;
-  tunnel?: TunnelConfig;
+  relay?: RelayConfig;
   accounts?: Record<string, UnipileWhatsAppAccountRaw>;
 }
 
@@ -39,10 +39,10 @@ export interface ResolvedUnipileAccount {
   enabled: boolean;
   apiKey: string;
   baseUrl: string;
-  mode: "webhook" | "polling";
+  mode: "webhook" | "polling" | "relay";
   pollingIntervalMs: number;
   webhookPublicUrl: string;
-  tunnel: TunnelConfig;
+  relay: RelayConfig;
   unipileAccountId: string;
   webhookPath: string;
   webhookSecret: string;
@@ -108,21 +108,23 @@ export interface UnipileApiChat {
   last_message_at?: string;
 }
 
-/** Unipile message from the API */
+/** Unipile message from the REST API */
 export interface UnipileApiMessage {
   id: string;
   chat_id: string;
   text?: string;
   body?: string;
-  sender: {
-    provider_id: string;
-    name?: string;
-    display_name?: string;
-  };
-  is_sender?: boolean;
-  is_group?: boolean;
+  /** 1 = sent by us, 0 = received */
+  is_sender?: number;
   timestamp?: string;
   attachments?: UnipileAttachment[];
+  sender_id?: string;
+  sender_attendee_id?: string;
+  /** WhatsApp phone of the chat partner (e.g. "918830643763@s.whatsapp.net") */
+  chat_provider_id?: string;
+  /** Raw original message JSON (contains pushName for sender display name) */
+  original?: string;
+  account_id?: string;
 }
 
 /** Unipile webhook from the API */
@@ -134,9 +136,3 @@ export interface UnipileApiWebhook {
   created_at?: string;
 }
 
-/** Tunnel result returned by startTunnel */
-export interface TunnelResult {
-  publicUrl: string;
-  stop: () => Promise<void>;
-  provider: string;
-}

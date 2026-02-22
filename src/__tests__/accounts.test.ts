@@ -78,7 +78,7 @@ describe("resolveAccount", () => {
     expect(account.dmPolicy).toBe("allowlist");
     expect(account.rateLimitPerMinute).toBe(30);
     expect(account.typingDurationMs).toBe(1500);
-    expect(account.tunnel.provider).toBe("none");
+    expect(account.relay.provider).toBe("none");
   });
 
   it("reads from channel config", () => {

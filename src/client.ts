@@ -198,6 +198,7 @@ export function createUnipileClient(config: UnipileClientConfig): UnipileClient 
       const { chatId, limit, after } = params;
       const qs = new URLSearchParams();
       if (limit) qs.set("limit", String(limit));
+      // `after` must be an ISO 8601 UTC datetime (e.g. 2025-12-31T23:59:59.999Z)
       if (after) qs.set("after", after);
       const path = `/api/v1/chats/${chatId}/messages${qs.size ? `?${qs}` : ""}`;
       const res = await request<{ items?: UnipileApiMessage[] }>(path);
